@@ -306,7 +306,8 @@ class Workers:
             output["warnings"].append(f"Possible duplicate invoice: same supplier and invoice number as {names}")
         self.store.finish(task_id, "done", result=output, warnings=len(output["warnings"]),
                           duplicate_key=key, **usage)
-        self.store.event(f"{label} done in {seconds:.0f} s, {len(output['warnings'])} warning(s)",
+        fixed = f", {len(output['fixes'])} value(s) corrected from the text" if output.get("fixes") else ""
+        self.store.event(f"{label} done in {seconds:.0f} s, {len(output['warnings'])} warning(s){fixed}",
                          job_id=job_id, task_id=task_id)
         labels = (task["model"], task["fields"])
         metrics.TASKS.labels("extract", *labels, "done").inc()
