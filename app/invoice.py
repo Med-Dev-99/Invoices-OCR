@@ -478,6 +478,12 @@ def check(data: dict, text: str) -> list[str]:
             warnings.append(f"customer ICE “{ice}” is not an ICE number (15 digits)")
         elif _ice_value(ice) in supplier:
             warnings.append(f"customer ICE {ice} is the supplier's own (printed with its legal details)")
+    vendor_ice = (data["vendor"].get("registrations") or {}).get("ice")
+    if vendor_ice:
+        if _ice_value(vendor_ice) is None:
+            warnings.append(f"supplier ICE “{vendor_ice}” is not an ICE number (15 digits)")
+        elif ice and _ice_value(vendor_ice) == _ice_value(ice):
+            warnings.append(f"supplier ICE {vendor_ice} is the same as the customer's")
 
     when = meta["invoice_date"]
     if when:
