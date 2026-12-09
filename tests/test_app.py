@@ -343,3 +343,19 @@ def test_settings_default_runs(client):
     assert job(client, job_id)["tasks"][1]["model"] == "qwen3.5-4b"
     assert client.put("/api/settings", json={"default_runs": ["bad"]}).status_code == 400
     client.put("/api/settings", json={"default_runs": ["nuextract3:full"]})
+
+
+def test_pages_and_scripts_are_checked_again_on_each_visit(client):
+    for path in ("/", "/static/style.css", "/static/documents.js"):
+        assert client.get(path).headers["cache-control"] == "no-cache"
+    assert client.get("/api/jobs").headers["cache-control"] == "no-store"
+
+
+def test_documents_summary(client):
+    before = client.get("/api/jobs").json()["summary"]
+    job_id = upload_one(client, data=variant((15, 15, 15)), runs="nuextract3:full")
+    wait_status(client, job_id, "done")
+    after = client.get("/api/jobs", params={"status": "failed"}).json()["summary"]
+    assert after["documents"] == before["documents"] + 1 and after["pages"] == before["pages"] + 1
+    assert after["extracted"] == before["extracted"] + 1 and after["to_review"] == before["to_review"] + 1
+    assert after["active"] == 0
