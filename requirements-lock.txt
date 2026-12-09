@@ -1,0 +1,65 @@
+# Exact versions for the Docker image and CI. Regenerate after editing requirements.txt:
+#   uv pip compile requirements.txt --python-version 3.12 --python-platform x86_64-unknown-linux-gnu --no-header -o requirements-lock.txt
+
+annotated-doc==0.0.7
+    # via fastapi
+annotated-types==0.8.0
+    # via pydantic
+anyio==4.16.0
+    # via
+    #   fastapi
+    #   starlette
+    #   watchfiles
+click==8.5.1
+    # via uvicorn
+fastapi==0.166.0
+    # via -r requirements.txt
+h11==0.16.0
+    # via uvicorn
+httptools==0.9.0
+    # via uvicorn
+idna==3.21
+    # via anyio
+liteparse==2.23.0
+    # via -r requirements.txt
+opentelemetry-api==1.46.1
+    # via fastapi
+pillow==13.0.0
+    # via -r requirements.txt
+prometheus-client==0.26.0
+    # via -r requirements.txt
+psutil==7.2.2
+    # via -r requirements.txt
+pydantic==2.14.4
+    # via fastapi
+pydantic-core==2.50.5
+    # via pydantic
+python-dotenv==1.2.4
+    # via uvicorn
+python-multipart==0.0.34
+    # via -r requirements.txt
+pyyaml==6.0.4
+    # via uvicorn
+starlette==1.10.0
+    # via fastapi
+typing-extensions==4.16.0
+    # via
+    #   anyio
+    #   fastapi
+    #   opentelemetry-api
+    #   pydantic
+    #   pydantic-core
+    #   starlette
+    #   typing-inspection
+typing-inspection==0.4.5
+    # via
+    #   fastapi
+    #   pydantic
+uvicorn==0.56.0
+    # via -r requirements.txt
+uvloop==0.24.0
+    # via uvicorn
+watchfiles==1.3.0
+    # via uvicorn
+websockets==17.4
+    # via uvicorn
