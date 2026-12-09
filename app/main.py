@@ -79,8 +79,9 @@ async def guard(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Frame-Options"] = "DENY"
-    if request.url.path.startswith("/api/"):
-        response.headers.setdefault("Cache-Control", "no-store")
+    # API answers are never stored; pages and their scripts are checked again on each visit
+    # (a quick 304 when unchanged), so a deploy shows at once instead of mixing old and new files.
+    response.headers.setdefault("Cache-Control", "no-store" if request.url.path.startswith("/api/") else "no-cache")
     if request.url.path not in ("/docs", "/redoc"):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'")
@@ -259,7 +260,7 @@ def list_jobs(status: str | None = None, q: str | None = None, limit: int = 50, 
     for job in jobs:
         if job.get("task"):
             job["task"]["label"] = describe(job["task"])
-    return {"jobs": jobs, "total": total, "paused": store().paused()}
+    return {"jobs": jobs, "total": total, "paused": store().paused(), "summary": store().summary()}
 
 
 @app.get("/api/jobs/{job_id}")
