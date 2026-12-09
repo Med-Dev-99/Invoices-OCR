@@ -202,6 +202,23 @@ def test_cancel_running_extraction(client, fake):
     assert wait_status(client, job_id, "done")["status"] == "done"
 
 
+def test_extractions_of_the_loaded_model_run_first(client, fake):
+    fake.gate = threading.Event()
+    first = upload_one(client, data=variant((8, 8, 1)), runs="nuextract3:full")
+    wait_status(client, first, "extracting")
+    other = upload_one(client, data=variant((8, 8, 2)), runs="qwen3.5-4b:essential")
+    same = upload_one(client, data=variant((8, 8, 3)), runs="nuextract3:full")
+    for job_id in (other, same):
+        wait_status(client, job_id, "waiting")
+    waiting = client.get("/api/queue").json()["waiting"]["extract"]
+    assert [(i["job_id"], i["position"], i["grouped"]) for i in waiting] == [(same, 1, True), (other, 2, False)]
+    assert waiting[0]["eta_done"] <= waiting[1]["eta_start"]
+
+    fake.gate.set()
+    started = {j: wait_status(client, j, "done")["tasks"][1]["started"] for j in (first, other, same)}
+    assert started[first] < started[same] < started[other]
+
+
 def test_cancel_all_waiting_and_retry_all_failed(client, fake):
     client.post("/api/queue/pause")
     ids = [upload_one(client, data=variant((5, 5, n)), runs="qwen3.5-4b:essential") for n in range(3)]
