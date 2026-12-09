@@ -1,6 +1,6 @@
 # Tests and lint. The app's own packages come pinned from requirements-lock.txt.
 -r requirements-lock.txt
-pytest>=8
-httpx>=0.27
-reportlab>=4
+pytest>=9.2.0
+httpx>=0.29.0
+reportlab>=5.1.3
 ruff==0.17.6
