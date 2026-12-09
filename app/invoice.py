@@ -2,6 +2,8 @@
 import html
 import json
 import re
+import unicodedata
+from datetime import date
 
 from . import config, schemas
 
@@ -209,13 +211,14 @@ def finish(reply: dict, text: str, notes: list[str]) -> dict:
         raise ExtractionFailed(f"The answer was cut off at {config.LLM_MAX_OUTPUT} tokens. "
                                "Try the Word-doc fields, or raise LLM_MAX_OUTPUT.")
     data = postprocess(parse_reply(reply.get("content", "")))
+    fixes = reconcile(data, text)
     usage = {
         "prompt_tokens": reply.get("prompt_eval_count"),
         "output_tokens": reply.get("eval_count"),
         "prompt_seconds": (reply.get("prompt_eval_duration") or 0) / 1e9,
         "generation_seconds": (reply.get("eval_duration") or 0) / 1e9,
     }
-    return {"data": data, "warnings": notes + check(data, text), "usage": usage}
+    return {"data": data, "warnings": notes + check(data, text), "fixes": fixes, "usage": usage}
 
 
 # --- Normalising ------------------------------------------------------------------------
@@ -261,6 +264,144 @@ def duplicate_key(data: dict) -> str | None:
     """Supplier and invoice number, loosely normalised, to spot the same invoice twice."""
     number = _compact(data["invoice_metadata"]["invoice_number"])
     return f"{_compact(data['vendor']['name'])[:6]}|{number}" if number else None
+
+
+# --- Strict formats ----------------------------------------------------------------------
+# Values the OCR text settles on its own: container numbers (ISO 6346 check digit), printed
+# exchange rates, ICE numbers and dates. They correct the model's answer only where there is
+# no doubt, and feed the checks below.
+
+_CONTAINER = re.compile(r"\b([A-Z]{3}[UJZ])\s?(\d{7})\b")
+_RATE = re.compile(r"\b1\s*(€\s*uros?|euros?|EUR|USD|GBP|\$|€)\s*=\s*(\d+(?:[.,]\d+)?)\s*(?:MAD|DHS?)\b", re.I)
+_ICE = re.compile(r"\bI\.?\s?C\.?\s?E\b\.?[^\d\n]{0,25}?(\d{13,15})\b")
+# The supplier's legal details (capital, trade register, tax ids) usually share a line with its ICE.
+_SUPPLIER_LINE = re.compile(r"capital|\bR\.?\s?C\b|\bI\.?\s?F\b|C\.?N\.?S\.?S|\bT\.?\s?P\b|patente", re.I)
+_MONTHS = {"jan": 1, "feb": 2, "fev": 2, "mar": 3, "apr": 4, "avr": 4, "may": 5, "mai": 5, "jun": 6,
+           "jul": 7, "aug": 8, "aou": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+_DATES = [
+    (re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})\b"), "dmy"),
+    (re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b"), "ymd"),
+    (re.compile(r"\b(\d{1,2})[\s.-]*([^\W\d_]{3,9})\.?[\s.,-]*(\d{4}|\d{2})\b"), "dMy"),
+    (re.compile(r"\b([^\W\d_]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b"), "Mdy"),
+]
+
+
+def _month(name: str) -> int | None:
+    name = unicodedata.normalize("NFKD", name.lower()).encode("ascii", "ignore").decode()
+    if name.startswith(("juin", "juil")):
+        return 6 if name.startswith("juin") else 7
+    return _MONTHS.get(name[:3])
+
+
+def printed_dates(text: str) -> set:
+    """Every date printed in the text, as YYYY-MM-DD; both readings of an ambiguous 03/04."""
+    found = set()
+    for pattern, order in _DATES:
+        for a, b, c in pattern.findall(text):
+            if order == "dmy":
+                readings = [(c, b, a), (c, a, b)]
+            elif order == "ymd":
+                readings = [(a, b, c)]
+            elif order == "dMy":
+                readings = [(c, _month(b), a)]
+            else:
+                readings = [(c, _month(a), b)]
+            for year, month, day in readings:
+                try:
+                    year = int(year)
+                    found.add(date(year + 2000 if year < 100 else year, int(month), int(day)).isoformat())
+                except (TypeError, ValueError):
+                    pass
+    return found
+
+
+def printed_containers(text: str) -> list[str]:
+    """Container numbers in the text that pass their check digit, in order."""
+    return list(dict.fromkeys(prefix + digits for prefix, digits in _CONTAINER.findall(text)
+                              if valid_container(prefix + digits)))
+
+
+def _currency(value) -> str:
+    code = re.sub(r"\s", "", str(value or "")).upper()
+    return "EUR" if code.startswith(("€", "EURO")) else "USD" if code == "$" else code
+
+
+def printed_rates(text: str) -> dict:
+    """Exchange rates printed as "1 EUR = 10.72 MAD": {currency: {rates}}."""
+    rates = {}
+    for currency, value in _RATE.findall(text):
+        rates.setdefault(_currency(currency), set()).add(float(value.replace(",", ".")))
+    return rates
+
+
+def printed_ices(text: str) -> tuple[dict, set]:
+    """ICE numbers printed after an ICE label ({value: as printed}), and those of the supplier."""
+    found, supplier = {}, set()
+    for line in text.splitlines():
+        for match in _ICE.finditer(line):
+            found.setdefault(int(match.group(1)), match.group(1))
+            if _SUPPLIER_LINE.search(line):
+                supplier.add(int(match.group(1)))
+    return found, supplier
+
+
+def _ice_value(value) -> int | None:
+    digits = _compact(value)
+    return int(digits) if digits.isdigit() and 13 <= len(digits) <= 15 else None
+
+
+def reconcile(data: dict, text: str) -> list[str]:
+    """Correct the answer where the document text leaves no doubt. Returns what was changed."""
+    fixes = []
+    printed = printed_containers(text)
+    listed = [c["container_number"] for c in data["containers"]]
+    for container in data["containers"]:
+        number = container["container_number"]
+        if number and not valid_container(number):
+            close = [p for p in printed if p not in listed and len(p) == len(number)
+                     and sum(a != b for a, b in zip(p, number, strict=True)) == 1]
+            if len(close) == 1:
+                container["container_number"] = close[0]
+                fixes.append(f"Container {number} corrected to {close[0]}: one character off, "
+                             f"and {close[0]} is printed and passes its check digit")
+    listed = {c["container_number"] for c in data["containers"]}
+    for number in printed:
+        if number not in listed:
+            data["containers"].append(complete(TEMPLATE["containers"][0], {"container_number": number}))
+            fixes.append(f"Container {number} added: printed in the document, missing from the answer")
+
+    rates = data["financial_summary"]["exchange_rates"]
+    for currency, values in printed_rates(text).items():
+        if len(values) != 1:
+            continue
+        value = next(iter(values))
+        involved = [r for r in rates if currency in (_currency(r["from_currency"]), _currency(r["to_currency"]))]
+        if not involved:
+            rates.append(complete(TEMPLATE["financial_summary"]["exchange_rates"][0],
+                                  {"from_currency": currency, "to_currency": "MAD", "rate": value}))
+            fixes.append(f"Exchange rate 1 {currency} = {value} MAD added: printed in the document")
+        for entry in involved:
+            same = isinstance(entry["rate"], (int, float)) and abs(entry["rate"] - value) < 1e-6
+            if _currency(entry["from_currency"]) == currency and not same:
+                fixes.append(f"Exchange rate for {currency} corrected from {entry['rate']} to {value}, as printed")
+                entry["rate"] = value
+
+    ices, supplier = printed_ices(text)
+    ice = _ice_value(data["customer"]["ice"])
+    others = [value for value in ices if value not in supplier]
+    if ice is not None and ice in supplier and len(others) == 1:
+        fixes.append(f"Customer ICE {data['customer']['ice']} is the supplier's own; "
+                     f"replaced by {ices[others[0]]}, the only other ICE printed")
+        data["customer"]["ice"] = ices[others[0]]
+
+    summary = data["financial_summary"]
+    ht, tax = summary["subtotal_ht"], summary["total_tax"]
+    if summary["total_ttc"] is None and isinstance(ht, (int, float)) and isinstance(tax, (int, float)):
+        total = round(ht + tax, 2)
+        if total and total in numbers_in(text):
+            summary["total_ttc"] = total
+            fixes.append(f"total_ttc filled with {total}: subtotal_ht + total_tax, printed in the document")
+    return fixes
 
 
 # --- Checks -----------------------------------------------------------------------------
@@ -318,6 +459,36 @@ def check(data: dict, text: str) -> list[str]:
         number = container["container_number"]
         if number and not valid_container(number):
             warnings.append(f"container “{number}” fails its check digit")
+    listed = {c["container_number"] for c in data["containers"]}
+    for number in printed_containers(text):
+        if number not in listed:
+            warnings.append(f"container {number} is printed in the document but not listed")
+
+    for currency, values in printed_rates(text).items():
+        given = [r["rate"] for r in summary["exchange_rates"] if _currency(r["from_currency"]) == currency]
+        if given and not any(isinstance(r, (int, float)) and any(abs(r - v) < 1e-6 for v in values)
+                             for r in given):
+            shown = ", ".join(f"{v:g}" for v in sorted(values))
+            warnings.append(f"exchange rate for {currency} is not the one printed ({shown})")
+
+    ice = data["customer"]["ice"]
+    if ice:
+        _, supplier = printed_ices(text)
+        if _ice_value(ice) is None:
+            warnings.append(f"customer ICE “{ice}” is not an ICE number (15 digits)")
+        elif _ice_value(ice) in supplier:
+            warnings.append(f"customer ICE {ice} is the supplier's own (printed with its legal details)")
+
+    when = meta["invoice_date"]
+    if when:
+        try:
+            date.fromisoformat(str(when))
+        except ValueError:
+            warnings.append(f"invoice_date “{when}” is not a date in YYYY-MM-DD form")
+        else:
+            dates = printed_dates(text)
+            if dates and str(when) not in dates:
+                warnings.append(f"invoice_date {when} is not printed in the document")
 
     amounts = [(key, summary[key]) for key in
                ("subtotal_ht", "total_tax", "total_ttc", "total_foreign_currency")]
@@ -336,6 +507,13 @@ def check(data: dict, text: str) -> list[str]:
     if isinstance(before, (int, float)) and isinstance(after, (int, float)) and 0 < after < before:
         warnings.append(f"total_ttc {after} is smaller than subtotal_ht {before}: "
                         "currencies may be mixed up")
+    elif all(isinstance(v, (int, float)) for v in (before, summary["total_tax"], after)):
+        gap = after - before - summary["total_tax"]
+        # A stamp duty or an untaxed charge (regional tax, disbursement) can sit between them.
+        allowed = [summary["stamp_duty"], *(item["amount_local"] for item in data["line_items"])]
+        if abs(gap) > 1 and not any(isinstance(a, (int, float)) and abs(gap - a) <= 1 for a in allowed):
+            warnings.append(f"subtotal_ht {before} + total_tax {summary['total_tax']} = "
+                            f"{before + summary['total_tax']:.2f}, not total_ttc {after}")
 
     charges = [item["amount_local"] for item in data["line_items"] if item["item_type"] != "TAX"]
     totals = [summary[k] for k in ("subtotal_ht", "total_ttc") if isinstance(summary[k], (int, float))]
