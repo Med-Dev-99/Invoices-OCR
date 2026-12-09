@@ -532,6 +532,15 @@ class Store:
         return {row["kind"]: row["created"] for row in self.rows(
             "SELECT kind, MIN(created) AS created FROM tasks WHERE status = 'queued' GROUP BY kind")}
 
+    def summary(self) -> dict:
+        """The figures at the top of the Documents page, over every document."""
+        marks = ",".join("?" * len(ACTIVE_JOB))
+        return dict(self.row(
+            f"SELECT COUNT(*) AS documents, COALESCE(SUM(pages), 0) AS pages, "
+            f"COALESCE(SUM(status = 'done'), 0) AS extracted, "
+            f"COALESCE(SUM(status = 'done' AND reviewed = 0), 0) AS to_review, "
+            f"COALESCE(SUM(status IN ({marks})), 0) AS active FROM jobs", ACTIVE_JOB))
+
     def job_counts(self) -> dict:
         return {row["status"]: row["n"] for row in self.rows("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status")}
 
