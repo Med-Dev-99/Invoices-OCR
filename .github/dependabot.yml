@@ -1,0 +1,17 @@
+# Monthly update proposals, grouped so each ecosystem opens at most one pull request.
+# CI runs on each of them, including the image build, smoke test and CVE scan.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule: {interval: monthly}
+    groups:
+      python: {patterns: ["*"]}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: monthly}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: monthly}
+    groups:
+      actions: {patterns: ["*"]}
