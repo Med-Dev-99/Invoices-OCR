@@ -53,6 +53,10 @@ services:
       OLLAMA_NUM_PARALLEL: "1"
       OLLAMA_MAX_LOADED_MODELS: "1"
       OLLAMA_KEEP_ALIVE: 15m
+      # The model runner keeps the state of recent prompts in memory to reuse their start
+      # (~250 MB per invoice), up to 8 GB by default: far above mem_limit, so after a few
+      # invoices in a row it was killed for lack of memory. 512 MB keeps the last one or two.
+      LLAMA_ARG_CACHE_RAM: ${OLLAMA_CACHE_RAM_MB:-512}
     volumes: ["ollama-models:/root/.ollama"]
     cpus: ${OLLAMA_CPUS:-4}
     mem_limit: ${OLLAMA_MEMORY:-5g}
