@@ -1,0 +1,12 @@
+.venv
+data
+**/__pycache__
+.pytest_cache
+.env
+.claude
+tests
+.git
+.github
+deploy
+scripts
+*.md
