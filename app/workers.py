@@ -40,6 +40,7 @@ class Workers:
         self._pull_lock = threading.Lock()
         self._threads: list[threading.Thread] = []
         self.server = {"up": None, "version": None, "error": None, "checked": None, "loaded": []}
+        self._last_setup, self._last_at = None, 0.0  # the model setup of the last extraction
         self.models = {key: {"available": None, "pulling": None, "error": None, "failures": 0,
                              "retry_at": 0.0} for key in schemas.MODELS}
 
@@ -214,12 +215,28 @@ class Workers:
                 if not state["available"] or state["pulling"] is not None]
         if len(skip) == len(self.models):
             return False
-        task = self.store.claim("extract", skip)
+        task = self.store.claim("extract", skip, self.preferred_setup(), config.LLM_GROUP_WAIT_S)
         if task is None:
             return False
         metrics.QUEUE_WAIT.labels("extract").observe(time.time() - task["created"])
-        self._extract(task)
+        try:
+            self._extract(task)
+        finally:
+            self._last_setup, self._last_at = (task["model"], task["fields"]), time.time()
         return True
+
+    def preferred_setup(self):
+        """The model setup in memory, as (model, fields), fields None when unknown; or None.
+
+        The last extraction's setup while the model server has not been checked since or still
+        holds that model; otherwise a model the server holds, as after a restart of the app.
+        """
+        tags = {model["name"] for model in self.server["loaded"]}
+        last = self._last_setup
+        if last is not None and last[0] in schemas.MODELS and (
+                (self.server["checked"] or 0) <= self._last_at or schemas.MODELS[last[0]]["tag"] in tags):
+            return last
+        return next(((key, None) for key, model in schemas.MODELS.items() if model["tag"] in tags), None)
 
     def _extract(self, task) -> None:
         task_id, job_id = task["id"], task["job_id"]
