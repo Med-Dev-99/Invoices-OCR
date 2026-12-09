@@ -6,6 +6,9 @@ from pathlib import Path
 from . import config
 
 PROMPT = (Path(__file__).parent / "invoice_prompt.txt").read_text(encoding="utf-8")
+# A shorter prompt for the smaller field sets: the rules of the user's prompt that still apply,
+# and the fields as one line each. Every token of it is read before each extraction.
+SHORT_PROMPT = (Path(__file__).parent / "word_doc_prompt.txt").read_text(encoding="utf-8")
 _SCHEMA_BLOCK = re.compile(r"```json\n(.*?)\n```", re.S)
 FULL = json.loads(_SCHEMA_BLOCK.search(PROMPT).group(1))
 
@@ -112,11 +115,43 @@ def json_schema(template, name=""):
     return {"type": ["number", "null"] if template.startswith("Number") else ["string", "null"]}
 
 
+_TYPE = re.compile(r"^(?:String|Number)(?: or null)?\.\s*")
+
+
+def field_lines(template) -> str:
+    """The fields under their section, one line each: path and the user's description.
+
+    The type prefix ("String or null.") is dropped: the JSON schema sent with the request
+    already holds the model to it.
+    """
+    lines = []
+
+    def walk(node, path):
+        if isinstance(node, list):
+            walk(node[0], path + "[]")
+        elif isinstance(node, dict):
+            for key, value in node.items():
+                walk(value, f"{path}.{key}" if path else key)
+        else:
+            meaning = _TYPE.sub("", node)
+            lines.append(f"- {path}: {meaning}" if meaning else f"- {path}")
+
+    for section, value in template.items():
+        lines.append(f"{section}[]" if isinstance(value, list) else section)
+        walk(value[0] if isinstance(value, list) else value, "")
+    return "\n".join(lines)
+
+
 def prompt_for(template) -> str:
+    """The user's own prompt for the full schema; the short prompt for a smaller field set.
+
+    Left out of the short prompt, as code or the JSON schema already handle them: JSON-only
+    output, HTML entities, container number spacing, the 20-character port limit, and the
+    priorities of sections the field set does not have.
+    """
     if template is FULL:
         return PROMPT
-    schema = "```json\n" + json.dumps(template, indent=2, ensure_ascii=False) + "\n```"
-    return _SCHEMA_BLOCK.sub(lambda _: schema, PROMPT, count=1)
+    return SHORT_PROMPT.replace("{fields}", field_lines(template))
 
 
 # --- NuExtract style: a typed template plus short instructions ------------------------------
