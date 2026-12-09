@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monitoring · Invoice OCR</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/monitor.js"></script>
+</head>
+<body>
+  <header class="top"><nav>
+    <strong>Invoice OCR</strong>
+    <a href="/">Documents</a>
+    <a href="/queue">Queue</a>
+    <a href="/monitor" aria-current="page">Monitoring</a>
+    <span class="spacer"></span>
+    <span id="updated" class="muted"></span>
+    <span id="links" class="row"></span>
+  </nav></header>
+  <main>
+    <section class="card">
+      <div class="spread"><h2>Health <span id="overall"></span></h2><span class="muted" id="uptime"></span></div>
+      <div class="health" id="health"></div>
+      <div id="alerts"></div>
+    </section>
+
+    <div class="tiles" id="tiles"></div>
+
+    <section class="card">
+      <h2>Running now</h2>
+      <div id="live"></div>
+    </section>
+
+    <section class="card">
+      <div class="spread">
+        <h2>Activity</h2>
+        <div class="row">
+          <button id="range-hourly" aria-selected="true">Last 24 hours</button>
+          <button id="range-daily">Last 14 days</button>
+          <button id="as-table">Show as a table</button>
+        </div>
+      </div>
+      <div id="charts" class="columns">
+        <div><h3>Documents uploaded</h3><div class="chart" id="chart-uploads"></div></div>
+        <div><h3>Extractions finished</h3><div class="legend"><span>Done</span><span class="s2">Failed</span></div><div class="chart" id="chart-extractions"></div></div>
+      </div>
+      <div id="activity-table" class="scroll" hidden></div>
+    </section>
+
+    <section class="card">
+      <h2>Model setups</h2>
+      <p class="muted">Every extraction finished so far, per model and field set. Corrected by hand: values a person changed during review.</p>
+      <div class="scroll-x" id="setups"></div>
+    </section>
+
+    <div class="columns">
+      <section class="card"><h2>Suppliers</h2><div class="scroll" id="vendors"></div></section>
+      <section class="card"><h2>Most frequent errors, last 7 days</h2><div class="scroll" id="errors"></div></section>
+    </div>
+
+    <div class="columns">
+      <section class="card"><h2>Server resources</h2><div id="resources"></div></section>
+      <section class="card"><h2>Model server</h2><div id="server"></div></section>
+    </div>
+
+    <section class="card">
+      <div class="spread">
+        <h2>Events</h2>
+        <select id="level" aria-label="Show events">
+          <option value="">All events</option>
+          <option value="problems">Warnings and errors</option>
+        </select>
+      </div>
+      <div class="scroll" id="events"></div>
+    </section>
+
+    <section class="card"><h2>Limits and settings</h2><div id="limits"></div></section>
+  </main>
+</body>
+</html>
