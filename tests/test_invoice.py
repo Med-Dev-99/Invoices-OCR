@@ -98,6 +98,21 @@ def test_build_request_for_each_model_style():
     assert body["model"] == config.LLM_QWEN_MODEL
 
 
+def test_smaller_field_sets_get_the_short_prompt():
+    assert schemas.prompt_for(schemas.FULL) == schemas.PROMPT  # the user's own prompt, unchanged
+    small = schemas.FIELD_SETS["essential"]["template"]
+    prompt = schemas.prompt_for(small)
+    assert len(prompt) < len(schemas.PROMPT) * 0.4
+    assert "{fields}" not in prompt and "String or null" not in prompt
+    assert "shipment\n- transport_mode: SEA, AIR, ROAD, or RAIL" in prompt
+    assert "containers[]\n- container_number: Container ID." in prompt
+    assert "- exchange_rates[].rate: Conversion rate." in prompt
+    assert "\n- quantity\n" in prompt  # a field without a description gets no dangling colon
+    assert prompt.count("\n- ") == schemas.count_fields(small)
+    body, _, _ = invoice.build_request(_ocr("FACTURE N X1"), "qwen3.5-4b", "essential")
+    assert body["messages"][0]["content"] == prompt + schemas.EXTRA_RULES
+
+
 def test_long_documents_are_cut_with_a_note():
     conditions = "General conditions of carriage apply. " * 200
     text, notes = invoice.document_text(_ocr("A" * 3000, conditions, "B" * 3000), max_chars=4000)
@@ -235,6 +250,10 @@ def test_supplier_ice_is_only_flagged_when_the_right_one_is_unclear():
     assert any("supplier's own" in w for w in invoice.check(data, text))
     data = _answer(customer={"ice": "ICE-12"})
     assert any("is not an ICE number" in w for w in invoice.check(data, text))
+    data = _answer(customer={"ice": "002222222000022"}, vendor={"registrations": {"ice": "002222222000022"}})
+    assert any("supplier ICE 002222222000022 is the same as the customer's" in w for w in invoice.check(data, text))
+    data = _answer(vendor={"registrations": {"ice": "01030353"}})
+    assert any("supplier ICE “01030353” is not an ICE number" in w for w in invoice.check(data, text))
 
 
 def test_missing_total_is_filled_only_when_printed():
