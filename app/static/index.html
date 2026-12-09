@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/static/style.css">
   <script type="module" src="/static/documents.js"></script>
 </head>
-<body>
+<body class="home">
   <header class="top"><nav>
     <strong>Invoice OCR</strong>
     <a href="/" aria-current="page">Documents</a>
@@ -17,31 +17,74 @@
     <span id="queue-state" class="muted"></span>
     <a href="/docs">API</a>
   </nav></header>
+
+  <section class="hero">
+    <div class="hero-inner">
+      <div class="hero-text">
+        <p class="eyebrow">Private · runs on this server</p>
+        <h1>From scanned invoice to <span class="gradient-text">clean, checked data</span></h1>
+        <p class="lead">OCRia-nano-1 reads every page, a local language model fills in your invoice schema,
+          and the totals are checked before you review and export. No document leaves this server.</p>
+        <ol class="steps" aria-label="How it works">
+          <li><span>1</span>Upload</li>
+          <li><span>2</span>Read the pages</li>
+          <li><span>3</span>Extract the fields</li>
+          <li><span>4</span>Check and export</li>
+        </ol>
+      </div>
+      <div class="stats" aria-label="Documents so far">
+        <button class="stat" data-status="" data-tone="accent">
+          <span class="label">Documents</span><strong id="sum-documents">–</strong><span class="sub" id="sum-pages">&nbsp;</span>
+        </button>
+        <button class="stat" data-status="done" data-tone="good">
+          <span class="label">Extracted</span><strong id="sum-extracted">–</strong><span class="sub" id="sum-rate">&nbsp;</span>
+        </button>
+        <button class="stat" data-status="review" data-tone="warn">
+          <span class="label">To review</span><strong id="sum-review">–</strong><span class="sub">Extracted, not reviewed yet</span>
+        </button>
+        <button class="stat" data-status="active" data-tone="busy">
+          <span class="label">In progress</span><strong id="sum-active">–</strong><span class="sub" id="sum-queue">&nbsp;</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
   <main>
     <div id="paused" class="notice warn" hidden>The queue is paused: uploads are kept but nothing new starts. <a href="/queue">Resume it on the Queue page</a>.</div>
 
-    <section class="card drop" id="drop">
-      <h2>Add documents</h2>
-      <p class="muted">Drop PDFs or images here (several at once is fine), or choose them. Everything runs on this server's CPU.</p>
-      <div class="row center">
-        <input type="file" id="file" multiple accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp">
-        <button id="sample">Try the sample invoice</button>
+    <section class="card upload" id="drop">
+      <div class="upload-zone">
+        <div class="upload-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 18v-6"/><path d="m9 15 3-3 3 3"/>
+          </svg>
+        </div>
+        <h2>Drop invoices here</h2>
+        <p class="muted">PDFs or images, several at once. <span id="limits"></span></p>
+        <div class="row center">
+          <label class="button primary" for="file">Choose files</label>
+          <input type="file" id="file" class="visually-hidden" multiple accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp">
+          <button id="sample" class="ghost">Try the sample invoice</button>
+        </div>
+        <p class="formats" aria-label="Accepted formats"><span>PDF</span><span>PNG</span><span>JPG</span><span>TIFF</span><span>BMP</span><span>WEBP</span></p>
       </div>
-      <h3>Then extract the invoice with</h3>
-      <div class="checks center" id="setups"><span class="muted">Loading…</span></div>
-      <p class="muted" id="setups-note"></p>
-      <div class="row center">
-        <label><input type="checkbox" id="urgent"> Urgent: put these first in the queue</label>
-        <button class="small" id="save-default">Save these models as the default</button>
+      <div class="upload-options">
+        <h3>Then extract the invoice with</h3>
+        <div class="setups" id="setups"><span class="muted">Loading…</span></div>
+        <p class="muted" id="setups-note"></p>
+        <div class="spread">
+          <label class="switch"><input type="checkbox" id="urgent"> Urgent: put these first in the queue</label>
+          <button class="small ghost" id="save-default">Save these models as the default</button>
+        </div>
+        <div id="upload-status" role="status" class="muted"></div>
+        <div id="upload-results"></div>
       </div>
-      <div id="upload-status" role="status" class="muted"></div>
-      <div id="upload-results"></div>
     </section>
 
-    <section class="card">
+    <section class="card documents" id="list">
       <div class="spread">
-        <h2>Documents <span class="muted" id="count"></span></h2>
-        <div class="row">
+        <h2>Documents <span class="count" id="count"></span></h2>
+        <div class="toolbar">
           <select id="status" aria-label="Show">
             <option value="">All documents</option>
             <option value="active">In progress</option>
@@ -51,10 +94,13 @@
             <option value="failed">Failed</option>
             <option value="cancelled">Cancelled</option>
           </select>
-          <input type="search" id="search" placeholder="File, supplier or invoice number" aria-label="Search">
-          <a class="button" id="export-lines">CSV (one row per charge)</a>
-          <a class="button" id="export-invoices">CSV (one row per invoice)</a>
-          <a class="button" id="export-json">JSON</a>
+          <input type="search" id="search" class="search" placeholder="File, supplier or invoice number" aria-label="Search">
+          <div class="group" role="group" aria-label="Export">
+            <span class="group-label">Export</span>
+            <a class="button" id="export-lines" title="One row per charge">CSV · charges</a>
+            <a class="button" id="export-invoices" title="One row per invoice">CSV · invoices</a>
+            <a class="button" id="export-json">JSON</a>
+          </div>
         </div>
       </div>
       <div class="scroll-x" id="documents"></div>
