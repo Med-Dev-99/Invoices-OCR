@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+data/
+.pytest_cache/
+.env
+.claude/
+.ruff_cache/
+*.egg-info/
+test-results.xml
+smoke.log
+*.tar.gz
