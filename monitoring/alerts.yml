@@ -1,0 +1,105 @@
+# Shown in Prometheus (Alerts page), in Grafana and on the app's Monitoring page.
+# No notifications are sent yet: add Alertmanager with an e-mail or chat receiver for that.
+groups:
+  - name: ocr-app
+    rules:
+      - alert: OcrAppDown
+        expr: up{job="ocr"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "The OCR app does not answer Prometheus. Uploads and processing are stopped."
+
+      - alert: WorkerThreadStopped
+        expr: min(ocr_worker_threads_alive) == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "A background thread of the app stopped ({{ $labels.thread }}). Restart the app container."
+
+      - alert: ModelServerDown
+        expr: ocr_model_server_up == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "The model server (Ollama) does not answer. Extractions wait in the queue."
+
+      - alert: ModelNotAvailable
+        expr: ocr_model_available == 0 and ocr_model_download_progress == 0 and on() ocr_model_server_up == 1
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "Model {{ $labels.model }} is not installed and not downloading. Its extractions cannot run."
+
+      - alert: QueueStuck
+        expr: max(ocr_queue_oldest_wait_seconds) > 3600 and on() ocr_queue_paused == 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "A task has been waiting for more than an hour while the queue is running."
+
+      - alert: QueuePausedForLong
+        expr: ocr_queue_paused == 1
+        for: 2h
+        labels: {severity: warning}
+        annotations:
+          summary: "The queue has been paused for two hours."
+
+      - alert: ExtractionsFailing
+        expr: |
+          sum(increase(ocr_tasks_total{kind="extract",status="failed"}[1h])) >= 2
+          and on()
+          sum(increase(ocr_tasks_total{kind="extract",status="failed"}[1h]))
+            / clamp_min(sum(increase(ocr_tasks_total{kind="extract",status=~"done|failed"}[1h])), 1) > 0.5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "More than half of the extractions failed in the last hour."
+
+      - alert: ReadingFailing
+        expr: |
+          sum(increase(ocr_tasks_total{kind="ocr",status="failed"}[1h])) >= 3
+          and on()
+          sum(increase(ocr_tasks_total{kind="ocr",status="failed"}[1h]))
+            / clamp_min(sum(increase(ocr_tasks_total{kind="ocr",status=~"done|failed"}[1h])), 1) > 0.5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "More than half of the documents could not be read in the last hour."
+
+      - alert: ExtractionSlow
+        expr: histogram_quantile(0.9, sum by (le) (rate(ocr_extraction_seconds_bucket[2h]))) > 600
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "Extractions take more than 10 minutes: the server may be short of CPU."
+
+      - alert: AppDiskLow
+        expr: ocr_disk_free_bytes < 3 * 1024 * 1024 * 1024
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Less than 3 GB free for documents. Uploads are refused below 1 GB."
+
+  - name: host
+    rules:
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Less than 10% of the server memory is available. Other services on it are at risk."
+
+      - alert: HostCpuSaturated
+        expr: 1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.95
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "The server CPU has been above 95% for 30 minutes."
+
+      - alert: HostDiskLow
+        expr: node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} < 0.10
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Less than 10% of the server disk is free."
