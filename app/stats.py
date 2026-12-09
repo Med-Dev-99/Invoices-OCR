@@ -11,6 +11,7 @@ from pathlib import Path
 import psutil
 
 from . import config, schemas
+from .store import extract_order_key
 from .workers import describe
 
 # Measured on the VPS (4 vCPU) with the full schema; the Word-doc fields write about half as much.
@@ -130,20 +131,37 @@ def queue_view(store, workers, estimates, now=None) -> dict:
                     eta_done=None if paused else now + start + expected)
         waiting["ocr"].append(item)
 
+    pending, blocked = [], []
     for task in (t for t in tasks if t["status"] == "queued" and t["kind"] == "extract"):
         item = _item(task, now)
-        expected = estimates.seconds("extract", task["model"], task["fields"])
         reason = workers.block_reason(task)
-        blocked = paused or (reason is not None and task["ocr_done"])
-        item.update(position=len(waiting["extract"]) + 1, expected=expected,
+        item.update(expected=estimates.seconds("extract", task["model"], task["fields"]), grouped=False,
                     block_reason=reason or ("The queue is paused" if paused else None))
-        if blocked:
+        if paused or (reason is not None and task["ocr_done"]):
             item.update(eta_start=None, eta_done=None)
+            blocked.append(item)
         else:
-            start = max(extract_free, read_by.get(task["job_id"], 0.0))
-            extract_free = start + expected
-            item.update(eta_start=now + start, eta_done=now + start + expected)
+            pending.append(item)
+
+    # The order the extraction thread will take them in (store.extract_order_key): among the
+    # documents read by then, the model setup in memory first while no task has waited too long.
+    prefer = next(((t["model"], t["fields"]) for t in tasks
+                   if t["status"] == "running" and t["kind"] == "extract"), None) or workers.preferred_setup()
+    while pending:
+        ready = ([item for item in pending if read_by.get(item["job_id"], 0.0) <= extract_free]
+                 or [min(pending, key=lambda item: read_by.get(item["job_id"], 0.0))])
+        at = now + extract_free
+        item = min(ready, key=lambda item: extract_order_key(item, prefer, at, config.LLM_GROUP_WAIT_S))
+        item["grouped"] = item is not min(ready, key=lambda item: extract_order_key(item, None, at, 0))
+        pending.remove(item)
+        start = max(extract_free, read_by.get(item["job_id"], 0.0))
+        extract_free = start + item["expected"]
+        item.update(eta_start=now + start, eta_done=now + extract_free)
         waiting["extract"].append(item)
+        prefer = (item["model"], item["fields"])
+    waiting["extract"] += blocked
+    for position, item in enumerate(waiting["extract"], 1):
+        item["position"] = position
 
     failed = store.recent_failed(20)
     for task in failed:
