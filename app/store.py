@@ -138,12 +138,16 @@ def preferred(tasks: list):
 
 
 def task_output(task) -> dict | None:
-    """{"data", "warnings"} of a task: the reviewed correction when there is one."""
+    """{"data", "warnings", "fixes"} of a task: the reviewed correction when there is one.
+
+    `fixes` lists what was corrected from the document text; a person's own corrections have none.
+    """
     if task.get("corrected"):
-        return json.loads(task["corrected"]) if isinstance(task["corrected"], str) else task["corrected"]
+        corrected = json.loads(task["corrected"]) if isinstance(task["corrected"], str) else task["corrected"]
+        return {"fixes": [], **corrected}
     if task.get("result"):
         result = json.loads(task["result"]) if isinstance(task["result"], str) else task["result"]
-        return {"data": result["data"], "warnings": result["warnings"]}
+        return {"data": result["data"], "warnings": result["warnings"], "fixes": result.get("fixes", [])}
     return None
 
 
