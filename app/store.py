@@ -91,6 +91,23 @@ LIGHT_TASK = ("id, job_id, kind, model, fields, status, priority, attempts, crea
               "output_tokens, prompt_seconds, generation_seconds, warnings, reviewed")
 
 
+def extract_order_key(task, prefer, at: float, group_wait: float) -> tuple:
+    """Sort key of a waiting extraction; the smallest runs next.
+
+    Higher priority first (urgent uploads, "move to front"). Then any task that has waited
+    group_wait seconds or more. Then the model setup in memory (`prefer`, a (model, fields)
+    pair whose fields may be None): the same model and field set, then the same model,
+    because switching models reloads the model and loses the instructions it has already
+    read. Then the oldest. group_wait 0 or no preference gives plain priority and age order.
+    """
+    priority, created = -(task["priority"] or 0), task["created"]
+    if not group_wait or prefer is None or at - created >= group_wait:
+        return (priority, 0, 0, 0, created, task["id"])
+    same_model = task["model"] == prefer[0]
+    same_setup = same_model and task["fields"] == prefer[1]
+    return (priority, 1, not same_setup, not same_model, created, task["id"])
+
+
 def job_status(tasks: list) -> str:
     """One status for a document, from its tasks."""
     ocr = [t for t in tasks if t["kind"] == "ocr"]
@@ -325,21 +342,25 @@ class Store:
     def waiting_count(self) -> int:
         return self.row("SELECT COUNT(*) AS n FROM tasks WHERE status = 'queued'")["n"]
 
-    def claim(self, kind: str, skip_models=()):
-        """Take the next queued task of this kind, or None. Paused queues hand out nothing."""
+    def claim(self, kind: str, skip_models=(), prefer=None, group_wait=0.0):
+        """Take the next queued task of this kind, or None. Paused queues hand out nothing.
+
+        Extractions go in extract_order_key order, `prefer` being the model setup in memory.
+        """
         with self._tx() as db:
             if db.execute("SELECT 1 FROM settings WHERE key = 'paused' AND value = '1'").fetchone():
                 return None
             if kind == "ocr":
-                sql, args = ("SELECT id FROM tasks WHERE kind = 'ocr' AND status = 'queued' "
-                             "ORDER BY priority DESC, created, id LIMIT 1"), ()
+                row = db.execute("SELECT id FROM tasks WHERE kind = 'ocr' AND status = 'queued' "
+                                 "ORDER BY priority DESC, created, id LIMIT 1").fetchone()
             else:
                 skip = f"AND t.model NOT IN ({','.join('?' * len(skip_models))})" if skip_models else ""
-                sql, args = (f"SELECT t.id FROM tasks t JOIN jobs j ON j.id = t.job_id "
-                             f"WHERE t.kind = 'extract' AND t.status = 'queued' "
-                             f"AND j.ocr_result IS NOT NULL {skip} "
-                             f"ORDER BY t.priority DESC, t.created, t.id LIMIT 1"), tuple(skip_models)
-            row = db.execute(sql, args).fetchone()
+                ready = db.execute(f"SELECT t.id, t.model, t.fields, t.priority, t.created FROM tasks t "
+                                   f"JOIN jobs j ON j.id = t.job_id "
+                                   f"WHERE t.kind = 'extract' AND t.status = 'queued' "
+                                   f"AND j.ocr_result IS NOT NULL {skip}", tuple(skip_models)).fetchall()
+                now = time.time()
+                row = min(ready, default=None, key=lambda task: extract_order_key(task, prefer, now, group_wait))
             if row is None:
                 return None
             db.execute("UPDATE tasks SET status = 'running', started = ?, wait_reason = NULL, "
