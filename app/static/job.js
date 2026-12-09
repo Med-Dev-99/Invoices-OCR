@@ -136,7 +136,8 @@ function taskCard(task) {
     if (task.kind === "extract") {
       const speed = task.generation_seconds ? ` at ${(task.output_tokens / task.generation_seconds).toFixed(1)} tokens/s` : "";
       lines.push(`${task.prompt_tokens ?? dash} tokens read, ${task.output_tokens ?? dash} written${speed}. `
-        + `${task.output.warnings.length} warning(s).`);
+        + `${task.output.warnings.length} warning(s)`
+        + (task.output.fixes.length ? `, ${task.output.fixes.length} value(s) corrected from the document text.` : "."));
       buttons.push(el("button", { class: "small", onclick: () => { selected = task.id; tab = "Invoice"; editing = false; drawPanel(); } }, "Show"));
       if (task.reviewed) buttons.push(badge("reviewed"));
       if (task.corrected) buttons.push(badge("warn", "Corrected by hand"));
@@ -289,7 +290,13 @@ function invoicePanel() {
     ? el("div", { class: "notice warn" }, el("strong", {}, `Check these (${output.warnings.length})`),
       el("ul", {}, ...output.warnings.map((w) => el("li", { dir: "auto" }, w))))
     : el("div", { class: "notice info" }, "The automatic checks found nothing to flag. Still verify the values before using them.");
-  return [el("div", { class: "row" }, picker, ...toolbar), warnings, editing ? invoiceEditor(task) : invoiceView(output.data)];
+  const fixes = output.fixes.length
+    ? el("div", { class: "notice info" },
+      el("strong", {}, `Corrected from the document text (${output.fixes.length})`),
+      el("ul", {}, ...output.fixes.map((f) => el("li", { dir: "auto" }, f))))
+    : null;
+  return [el("div", { class: "row" }, picker, ...toolbar), fixes, warnings,
+    editing ? invoiceEditor(task) : invoiceView(output.data)];
 }
 
 async function save(button, task) {
