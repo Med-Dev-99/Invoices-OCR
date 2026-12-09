@@ -183,3 +183,92 @@ def test_document_text_pairs_before_squeezing_spaces():
     page = "\n".join([_row((4, "BL No:"), (90, "INVOICE")), _row((18, "XYZ0000001"), (90, "ABC0000002"))])
     text, _ = invoice.document_text(_ocr(page))
     assert "BL No: XYZ0000001    INVOICE: ABC0000002" in text
+
+
+# --- Strict formats: values the text settles without a model ------------------------------
+
+FOOTER = "S.A. au capital de 1 000 000 DHS - RC 123 - IF 456 - CNSS 789 - ICE: 001111111000011"
+
+
+def _answer(**parts):
+    return invoice.postprocess(parts)
+
+
+def test_printed_dates_read_common_forms():
+    dates = invoice.printed_dates("20/03/25  25-NOV-2025  25-Dec-25  Feb 5, 2026  21 janvier 2026  "
+                                  "2026-07-03  1er juillet 2026  03/04/2026")
+    assert {"2025-03-20", "2025-11-25", "2025-12-25", "2026-02-05", "2026-01-21", "2026-07-03"} <= dates
+    assert {"2026-04-03", "2026-03-04"} <= dates  # an ambiguous date counts both ways
+
+
+def test_missing_and_misread_containers_are_fixed():
+    assert not invoice.valid_container("XYZU7654328")
+    text = "Container : ABCU1234560; XYZU 7654323  Seal TESTU12345"
+    data = _answer(containers=[{"container_number": "XYZU7654328", "container_type": "40RH"}])
+    fixes = invoice.reconcile(data, text)
+    assert [c["container_number"] for c in data["containers"]] == ["XYZU7654323", "ABCU1234560"]
+    assert data["containers"][0]["container_type"] == "40RH"
+    assert len(fixes) == 2 and "corrected to XYZU7654323" in fixes[0] and "ABCU1234560 added" in fixes[1]
+    assert not any("container" in w for w in invoice.check(data, text))
+
+
+def test_printed_exchange_rates_are_added_or_corrected():
+    text = "Taux  1 EUR = 10.721864 MAD   1 USD = 9,2398 MAD"
+    data = _answer(financial_summary={"exchange_rates": [{"from_currency": "€", "to_currency": "MAD", "rate": 10.72}]})
+    fixes = invoice.reconcile(data, text)
+    rates = {r["from_currency"]: r["rate"] for r in data["financial_summary"]["exchange_rates"]}
+    assert rates == {"€": 10.721864, "USD": 9.2398}
+    assert "corrected from 10.72 to 10.721864" in fixes[0] and "1 USD = 9.2398 MAD added" in fixes[1]
+
+
+def test_supplier_ice_taken_as_the_customers_is_replaced():
+    text = f"Client : EXEMPLE SARL\nICE client : 002222222000022\n{FOOTER}"
+    data = _answer(customer={"ice": "001111111000011"})
+    fixes = invoice.reconcile(data, text)
+    assert data["customer"]["ice"] == "002222222000022" and "supplier's own" in fixes[0]
+
+
+def test_supplier_ice_is_only_flagged_when_the_right_one_is_unclear():
+    text = f"ICE : 002222222000022\nICE : 003333333000033\n{FOOTER}"
+    data = _answer(customer={"ice": "001111111000011"})
+    assert invoice.reconcile(data, text) == []
+    assert any("supplier's own" in w for w in invoice.check(data, text))
+    data = _answer(customer={"ice": "ICE-12"})
+    assert any("is not an ICE number" in w for w in invoice.check(data, text))
+
+
+def test_missing_total_is_filled_only_when_printed():
+    data = _answer(financial_summary={"subtotal_ht": 1000.0, "total_tax": 200.0})
+    assert invoice.reconcile(data, "Total HT 1.000,00  TVA 200,00") == []
+    fixes = invoice.reconcile(data, "Total HT 1.000,00  TVA 200,00  Total TTC 1.200,00")
+    assert data["financial_summary"]["total_ttc"] == 1200.0 and "total_ttc filled" in fixes[0]
+
+
+def test_totals_and_dates_are_checked_against_the_text():
+    text = "Date : 16/01/2026  HT 1.000,00  TVA 200,00  Timbre 20,00  TTC 1.250,00  1.220,00"
+    data = _answer(invoice_metadata={"invoice_date": "2026-01-17"},
+                   financial_summary={"subtotal_ht": 1000.0, "total_tax": 200.0, "total_ttc": 1250.0})
+    warnings = " | ".join(invoice.check(data, text))
+    assert "invoice_date 2026-01-17 is not printed" in warnings
+    assert "= 1200.00, not total_ttc 1250.0" in warnings
+    # A stamp duty between them is expected.
+    data["financial_summary"].update(total_ttc=1220.0, stamp_duty=20.0)
+    data["invoice_metadata"]["invoice_date"] = "2026-01-16"
+    warnings = " | ".join(invoice.check(data, text))
+    assert "total_ttc" not in warnings and "invoice_date" not in warnings
+    data["invoice_metadata"]["invoice_date"] = "16/01/2026"
+    assert any("not a date in YYYY-MM-DD form" in w for w in invoice.check(data, text))
+
+
+def test_a_consistent_answer_is_left_alone():
+    text = f"ICE client : 002222222000022\nContainer ABCU1234560\n1 EUR = 10,5 MAD\n{FOOTER}"
+    data = _answer(customer={"ice": "002222222000022"}, containers=[{"container_number": "ABCU1234560"}],
+                   financial_summary={"exchange_rates": [{"from_currency": "EUR", "to_currency": "MAD", "rate": 10.5}]})
+    assert invoice.reconcile(data, text) == []
+
+
+def test_finish_reports_the_fixes():
+    reply = {"content": '{"containers": []}', "done_reason": "stop"}
+    output = invoice.finish(reply, "Container ABCU1234560", [])
+    assert output["data"]["containers"][0]["container_number"] == "ABCU1234560"
+    assert output["fixes"] == ["Container ABCU1234560 added: printed in the document, missing from the answer"]
