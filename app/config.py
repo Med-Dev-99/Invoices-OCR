@@ -50,6 +50,10 @@ LLM_MAX_OUTPUT = int(os.getenv("LLM_MAX_OUTPUT", "8000"))
 LLM_READ_TIMEOUT_S = float(os.getenv("LLM_READ_TIMEOUT_S", "900"))
 LLM_KEEP_ALIVE = os.getenv("LLM_KEEP_ALIVE", "15m")  # frees the model's memory when idle
 LLM_PULL_MISSING = _flag("LLM_PULL_MISSING", "true")
+# Extractions with the model setup already in memory run first: the model is not reloaded and
+# reuses the instructions it has already read. A task is passed over for that only during its
+# first LLM_GROUP_WAIT_S seconds in the queue; 0 turns grouping off.
+LLM_GROUP_WAIT_S = float(os.getenv("LLM_GROUP_WAIT_S", "900"))
 # Addresses of Grafana and Prometheus as the browser sees them (through the SSH tunnel), for links.
 GRAFANA_PUBLIC_URL = os.getenv("GRAFANA_PUBLIC_URL", "")
 PROMETHEUS_PUBLIC_URL = os.getenv("PROMETHEUS_PUBLIC_URL", "")
