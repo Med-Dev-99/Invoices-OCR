@@ -1,5 +1,5 @@
 import {
-  $, act, ago, allSetups, api, badge, bytes, dash, el, modelNote, money, poll, progress, setupLabel, table, toast, when,
+  $, act, ago, allSetups, api, badge, bytes, dash, el, modelNote, money, number, poll, setupLabel, table, toast, when,
 } from "/static/common.js";
 
 const LIMIT = 50;
@@ -27,11 +27,15 @@ function drawSetups() {
   const chosen = new Set(options.default_runs);
   $("#setups").replaceChildren(...allSetups(options).map((setup) => {
     const note = modelNote(setup.model);
-    return el("label", { title: `${setup.model.tag}, ${setup.fields.count} fields` },
+    return el("label", { class: "setup", title: setup.model.tag },
       el("input", { type: "checkbox", value: setup.key, checked: chosen.has(setup.key), onchange: describeChoice }),
-      `${setup.model.label}, ${setup.fields.label}`, note ? el("span", { class: "muted" }, `(${note})`) : null);
+      el("strong", {}, setup.model.label),
+      el("span", { class: "meta" }, `${setup.fields.label} · ${setup.fields.count} fields`),
+      note ? el("span", { class: "note" }, note) : null);
   }));
   describeChoice();
+  const { max_upload_mb: size, max_files: files } = options.limits;
+  $("#limits").textContent = `Up to ${size} MB each, ${files} files at a time.`;
 }
 
 function setStatus(message, isError = false) {
@@ -109,6 +113,60 @@ function statusCell(job) {
   return el("div", {}, ...parts);
 }
 
+function fileCell(job) {
+  const extension = (job.filename.split(".").pop() || "").toLowerCase();
+  const kind = extension === "pdf" ? "pdf" : "img";
+  return el("div", { class: "file" },
+    el("span", { class: `ftype ${kind}`, "aria-hidden": "true" }, kind === "pdf" ? "PDF" : extension.slice(0, 4).toUpperCase()),
+    el("div", {}, el("a", { href: `/jobs/${job.id}` }, job.filename),
+      el("div", { class: "muted" }, [job.pages ? `${job.pages} page(s)` : null, bytes(job.size),
+        job.confidence !== null ? `OCR ${(job.confidence * 100).toFixed(0)}%` : null].filter(Boolean).join(" · "))));
+}
+
+function emptyList() {
+  if (filters.status || filters.q) {
+    return el("div", { class: "empty" }, el("strong", {}, "No document matches"),
+      el("span", { class: "muted" }, "Try another filter or search."));
+  }
+  return el("div", { class: "empty" },
+    el("div", { class: "upload-icon", "aria-hidden": "true" }, "＋"),
+    el("strong", {}, "No document yet"),
+    el("span", { class: "muted" }, "Drop an invoice above, or see how it works with the sample."),
+    el("button", { class: "primary", onclick: () => $("#sample").click() }, "Try the sample invoice"));
+}
+
+let counted = false;
+
+// The figures at the top count up the first time, then just change.
+function showNumber(node, value) {
+  if (counted || !value || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    node.textContent = number(value);
+    return;
+  }
+  const start = performance.now();
+  const step = (time) => {
+    const t = Math.min(1, (time - start) / 700);
+    node.textContent = number(Math.round(value * (1 - (1 - t) ** 3)));
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function drawSummary(summary, paused) {
+  showNumber($("#sum-documents"), summary.documents);
+  showNumber($("#sum-extracted"), summary.extracted);
+  showNumber($("#sum-review"), summary.to_review);
+  showNumber($("#sum-active"), summary.active);
+  counted = true;
+  $("#sum-pages").textContent = `${number(summary.pages)} page(s) read`;
+  $("#sum-rate").textContent = summary.documents
+    ? `${Math.round((summary.extracted / summary.documents) * 100)}% of the documents` : "None yet";
+  $("#sum-queue").textContent = paused ? "Queue paused" : summary.active ? "Being read or extracted" : "Queue idle";
+  document.querySelectorAll(".stat").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.status === filters.status));
+  });
+}
+
 function checksCell(job) {
   if (job.warnings === null || job.warnings === undefined) return dash;
   return job.warnings ? badge("warn", `${job.warnings} to check`) : badge("ok", "No warning");
@@ -131,21 +189,19 @@ async function refresh() {
   $("#paused").hidden = !data.paused;
   const active = data.jobs.filter((job) => ACTIVE.has(job.status)).length;
   $("#queue-state").textContent = data.paused ? "Queue paused" : active ? `${active} in progress on this page` : "";
-  $("#count").textContent = `(${data.total})`;
+  $("#count").textContent = number(data.total);
+  drawSummary(data.summary, data.paused);
   if (!data.jobs.length) {
-    $("#documents").replaceChildren(el("p", { class: "muted" },
-      filters.status || filters.q ? "No document matches." : "No document yet. Add one above."));
+    $("#documents").replaceChildren(emptyList());
   } else {
     const rows = data.jobs.map((job) => [
-      el("span", { title: new Date(job.created * 1000).toLocaleString() }, when(job.created)),
-      el("div", {}, el("a", { href: `/jobs/${job.id}` }, job.filename),
-        el("div", { class: "muted" }, [job.pages ? `${job.pages} page(s)` : null, bytes(job.size),
-          job.confidence !== null ? `OCR ${(job.confidence * 100).toFixed(0)}%` : null].filter(Boolean).join(" · "))),
+      el("span", { class: "muted", title: new Date(job.created * 1000).toLocaleString() }, when(job.created)),
+      fileCell(job),
       statusCell(job),
       job.vendor || dash,
       job.invoice_number || dash,
       job.invoice_date || dash,
-      money(job.total, job.currency),
+      job.total === null || job.total === undefined ? dash : el("span", { class: "amount" }, money(job.total, job.currency)),
       checksCell(job),
       job.reviewed ? badge("reviewed") : job.status === "done" ? el("span", { class: "muted" }, "Not yet") : dash,
       el("button", { class: "small danger", onclick: (event) => remove(job, event.target) }, "Delete"),
@@ -193,6 +249,12 @@ $("#save-default").addEventListener("click", (event) => act(event.target,
       : "New uploads default to reading only");
   }));
 $("#status").addEventListener("change", (event) => { filters = { ...filters, status: event.target.value, offset: 0 }; refreshNow(); });
+document.querySelectorAll(".stat").forEach((button) => button.addEventListener("click", () => {
+  filters = { ...filters, status: button.dataset.status, offset: 0 };
+  $("#status").value = filters.status;
+  refreshNow();
+  $("#list").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}));
 $("#search").addEventListener("input", (event) => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { filters = { ...filters, q: event.target.value.trim(), offset: 0 }; refreshNow(); }, 300);
