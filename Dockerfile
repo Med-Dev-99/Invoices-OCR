@@ -1,9 +1,14 @@
 # Pinned by digest; Dependabot proposes updates.
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
+# Debian security updates are installed on top of the pinned base image. CI passes the ISO week
+# as APT_REFRESH, so this layer and those after it are rebuilt at least once a week.
 # ImageMagick: LiteParse reads image uploads with it.
 # Tesseract language data: only used when OCR_BACKEND=tesseract (LiteParse bundles Tesseract itself).
-RUN apt-get update \
+ARG APT_REFRESH=manual
+RUN echo "packages refreshed for: $APT_REFRESH" \
+ && apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends imagemagick \
       tesseract-ocr-eng tesseract-ocr-fra tesseract-ocr-ara \
  && rm -rf /var/lib/apt/lists/* \
@@ -11,7 +16,8 @@ RUN apt-get update \
 
 WORKDIR /srv
 COPY requirements-lock.txt .
-RUN pip install --no-cache-dir -r requirements-lock.txt
+RUN pip install --no-cache-dir --upgrade pip \
+ && pip install --no-cache-dir -r requirements-lock.txt
 
 USER ocr
 # Bake the OCRia-nano-1 model into the image: no download when the container starts.
