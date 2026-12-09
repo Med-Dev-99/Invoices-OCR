@@ -1,0 +1,175 @@
+# CI/CD for Invoices OCR
+#
+#   pull request → lint and config checks · secret scan · tests · Docker image, smoke test, CVE scan
+#   push to main → the same, then deploy the tested image to the server through its gateway
+#
+# Every action is pinned to a full commit SHA and every tool image to a digest.
+# Deployment setup (server, environment, secrets): "Deployment" in README.md.
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ocr-invoices-app
+  PROMETHEUS: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+  GITLEAKS: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  GRYPE: anchore/grype:v0.121.3@sha256:13113eeceab017260370cf540e1d25442c59665fd07d1b09b66d63bb0c282887
+
+jobs:
+  checks:
+    name: Lint & config checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Python lint (ruff)
+        run: pipx run ruff==0.17.6 check --output-format=github .
+      - name: JavaScript syntax
+        run: for file in app/static/*.js; do node --check "$file"; done
+      - name: Shell scripts (shellcheck)
+        run: shellcheck deploy/ci/*.sh deploy/server/setup.sh
+      - name: Grafana dashboard matches its generator
+        run: |
+          python scripts/make_dashboard.py
+          git diff --exit-code monitoring/grafana/dashboards \
+            || { echo "::error::Run scripts/make_dashboard.py and commit the dashboard."; exit 1; }
+      - name: Prometheus config and alert rules (promtool)
+        run: |
+          docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" \
+            "$PROMETHEUS" check config /etc/prometheus/prometheus.yml
+      - name: Compose file
+        run: GRAFANA_ADMIN_PASSWORD=ci docker compose config --quiet
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks over the full history
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            "$GITLEAKS" git /repo --redact --no-banner --exit-code 1
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: ImageMagick (LiteParse reads images with it)
+        run: command -v magick || command -v convert || (sudo apt-get update && sudo apt-get install -y imagemagick)
+      - run: pip install -r requirements-dev.txt
+      - name: Cache the OCRia-nano-1 model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/liteparse
+          key: liteparse-models-${{ hashFiles('requirements-lock.txt') }}
+      - name: OCRia-nano-1 model (retried, the download fails now and then)
+        run: for _ in 1 2 3; do lit models pull ocria-nano && exit 0; sleep 10; done; exit 1
+      - run: pytest -q --junitxml=test-results.xml
+      - name: Keep the test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results
+          path: test-results.xml
+          retention-days: 14
+
+  image:
+    name: Docker image · smoke test · CVE scan
+    needs: [checks, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image once
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test (reads a sample invoice end to end)
+        run: deploy/ci/smoke-test.sh "$IMAGE:$GITHUB_SHA"
+      - name: Keep the smoke-test log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-test-log
+          path: smoke.log
+      - name: Vulnerability scan (fixable High/Critical fail the build)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            "$GRYPE" "$IMAGE:$GITHUB_SHA" --only-fixed --fail-on high
+      - name: Package the tested image for deployment
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: docker save "$IMAGE:$GITHUB_SHA" | gzip -n > ocr-invoices-image.tar.gz
+      - name: Keep the image for the deploy job
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ocr-invoices-image-${{ github.sha }}
+          path: ocr-invoices-image.tar.gz
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy to production
+    needs: [image, secrets]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy/ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ocr-invoices-image-${{ github.sha }}
+      - name: Ship, activate, verify
+        env:
+          # Secrets rather than variables: this repository is public and so are its logs.
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash deploy/ci/deploy.sh ocr-invoices-image.tar.gz "$GITHUB_SHA"

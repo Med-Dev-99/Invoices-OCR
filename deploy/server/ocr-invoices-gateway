@@ -1,0 +1,254 @@
+#!/usr/bin/python3
+"""Restricted, image-only deployment gateway for Invoices OCR.
+
+Installed root-owned at /usr/local/sbin/ocr-invoices-gateway by deploy/server/setup.sh.
+The CI key of the `ocr-invoices-deploy` user is forced to run it through a single sudo rule, so
+whoever holds that key can do exactly this and nothing else. The action comes from
+SSH_ORIGINAL_COMMAND:
+
+  status                       print the deployment receipt and what is running (JSON)
+  image <revision> <sha256>    read `docker save | gzip` from stdin; check size, checksum and that
+                               the archive only contains ocr-invoices-app:<revision>; load it and
+                               verify its OCI source and revision labels
+  activate <revision>          point ocr-invoices-app:current at that image and restart the app,
+                               verified end to end; the previous image comes back if it fails
+  rollback                     activate the previous revision (its image is kept locally)
+
+The app keeps its queue in one SQLite database, so it is restarted in place rather than run twice
+side by side: uploads pause for the restart and tasks that were running start again by themselves.
+The rest of the stack (model server, Prometheus, Grafana) is not touched.
+
+As root, for maintenance:  SSH_ORIGINAL_COMMAND=status /usr/local/sbin/ocr-invoices-gateway
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+
+ROOT = Path('/opt/ocr-invoices')
+COMPOSE = ROOT / 'docker-compose.yml'
+PROJECT = 'ocr-invoices'
+RECEIPT = ROOT / 'deployment.json'
+LOG = ROOT / 'logs' / 'gateway.log'
+REPO = 'https://github.com/Med-Dev-99/Invoices-OCR'
+IMAGE = 'ocr-invoices-app'
+CURRENT = f'{IMAGE}:current'
+MAX_BYTES = 2 * 1024**3
+KEEP_IMAGES = 3
+WAIT_SECONDS = 240
+REVISION = re.compile(r'[0-9a-f]{40}')
+ENV = {'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root'}
+
+
+def log(message):
+    LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with LOG.open('a') as f:
+        f.write(f'{datetime.now(UTC).isoformat(timespec="seconds")} {message}\n')
+
+
+def say(message):
+    print(message, flush=True)
+    log(message)
+
+
+def run(*cmd, timeout=120, check=True):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=ENV)
+    if check and r.returncode:
+        log(f'FAILED ({r.returncode}): {" ".join(cmd)}\n{(r.stderr or r.stdout).strip()[-3000:]}')
+        raise RuntimeError(f'step failed: {" ".join(cmd[:3])} (details in {LOG})')
+    return r.stdout.strip()
+
+
+def compose(*args, timeout=120):
+    return run('docker', 'compose', '-p', PROJECT, '-f', str(COMPOSE), '--project-directory', str(ROOT),
+               *args, timeout=timeout)
+
+
+def receipt():
+    return json.loads(RECEIPT.read_text()) if RECEIPT.exists() else {'state': 'not_deployed', 'history': []}
+
+
+def image_id(ref):
+    r = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', ref],
+                       capture_output=True, text=True, env=ENV)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def verify_image(rev):
+    info = json.loads(run('docker', 'image', 'inspect', f'{IMAGE}:{rev}'))[0]
+    labels = info['Config'].get('Labels') or {}
+    if labels.get('org.opencontainers.image.source') != REPO or labels.get('org.opencontainers.image.revision') != rev:
+        raise ValueError('image source/revision labels do not match this repository and revision')
+
+
+def check_archive(path, rev):
+    """The archive may only create ocr-invoices-app:<rev>: never retag another image on this host."""
+    expected = f'{IMAGE}:{rev}'
+    with tarfile.open(path, 'r:gz') as tar:
+        names = set(tar.getnames())
+        manifest = json.load(tar.extractfile('manifest.json'))
+        tags = [t for entry in manifest for t in (entry.get('RepoTags') or [])]
+        if len(manifest) != 1 or tags != [expected]:
+            raise ValueError(f'archive must contain exactly {expected}, found {tags}')
+        if 'index.json' in names:
+            for m in json.load(tar.extractfile('index.json')).get('manifests', []):
+                name = (m.get('annotations') or {}).get('io.containerd.image.name')
+                if name and name not in (expected, f'docker.io/library/{expected}'):
+                    raise ValueError(f'archive names another image: {name}')
+
+
+def receive(rev, digest):
+    incoming = ROOT / 'incoming'
+    incoming.mkdir(mode=0o700, exist_ok=True)
+    partial = incoming / f'{rev}.tar.gz.partial'
+    sha, size = hashlib.sha256(), 0
+    try:
+        with partial.open('wb') as out:
+            partial.chmod(0o600)
+            while chunk := sys.stdin.buffer.read(1024**2):
+                size += len(chunk)
+                if size > MAX_BYTES:
+                    raise ValueError('image archive exceeds the size limit')
+                sha.update(chunk)
+                out.write(chunk)
+        if sha.hexdigest() != digest:
+            raise ValueError('archive checksum mismatch')
+        check_archive(partial, rev)
+        run('docker', 'load', '--input', str(partial), timeout=600)
+        verify_image(rev)
+        say(json.dumps({'image': 'loaded', 'revision': rev, 'bytes': size}))
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def app_url(path):
+    address = compose('port', 'app', '8000')  # "127.0.0.1:8095"
+    return f'http://{address}{path}'
+
+
+def fetch_json(path, timeout=5):
+    """GET from the app as the SSH tunnel would; the app only accepts its own host names."""
+    request = urllib.request.Request(app_url(path), headers={'Host': 'localhost'})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        return json.load(error)  # /api/ready answers 503 with its checks
+
+
+def running_revision():
+    try:
+        return fetch_json('/api/health').get('revision')
+    except Exception:
+        return None
+
+
+def start_app(label):
+    """(Re)create the app container from ocr-invoices-app:current and wait for it to be healthy."""
+    say(f'starting the app on {label}')
+    compose('up', '-d', '--no-deps', '--no-build', '--wait', '--wait-timeout', str(WAIT_SECONDS), 'app',
+            timeout=WAIT_SECONDS + 60)
+
+
+def activate(rev):
+    verify_image(rev)
+    before = image_id(CURRENT)
+    try:
+        queue = fetch_json('/api/queue')
+        busy = len(queue.get('running') or [])
+        if busy:
+            say(f'{busy} running task(s) will be interrupted and start again after the restart')
+    except Exception:
+        pass
+
+    run('docker', 'tag', f'{IMAGE}:{rev}', CURRENT)
+    try:
+        start_app(rev)
+        deadline = time.monotonic() + 60
+        while (served := running_revision()) != rev and time.monotonic() < deadline:
+            time.sleep(2)
+        if served != rev:
+            raise RuntimeError(f'the app reports revision {served!r}, expected {rev}')
+    except Exception as error:
+        say(f'activation failed ({error}); restoring the previous image')
+        if before:
+            run('docker', 'tag', before, CURRENT, check=False)
+            try:
+                start_app('the previous image')
+            except Exception as restore_error:
+                say(f'restoring the previous image failed too: {restore_error}')
+        raise
+
+    ready = fetch_json('/api/ready', timeout=15)
+    for check in ready.get('checks', []):
+        if check.get('status') != 'ok':
+            say(f'  readiness {check.get("status")}: {check.get("name")}: {check.get("detail")}')
+
+    state = receipt()
+    history = [rev, *[h for h in state.get('history', []) if h != rev]][:10]
+    RECEIPT.write_text(json.dumps({
+        'state': 'active', 'revision': rev, 'image': f'{IMAGE}:{rev}',
+        'activated_at': datetime.now(UTC).isoformat(timespec='seconds'),
+        'repository': REPO, 'history': history,
+    }, indent=2) + '\n')
+    prune(history[:KEEP_IMAGES])
+    say(json.dumps({'deployed': rev, 'ready': ready.get('status')}))
+
+
+def prune(keep):
+    """Remove older app images; those listed in keep and the one in use stay."""
+    for tag in run('docker', 'image', 'ls', IMAGE, '--format', '{{.Tag}}').split():
+        if tag != 'current' and tag not in keep:
+            run('docker', 'image', 'rm', f'{IMAGE}:{tag}', check=False)
+
+
+def status():
+    state = receipt()
+    state['running_revision'] = running_revision()
+    print(json.dumps(state, indent=2))
+
+
+def main():
+    if os.geteuid() != 0:
+        raise PermissionError('the gateway runs as root, through its sudo rule')
+    args = shlex.split(os.environ.get('SSH_ORIGINAL_COMMAND', ''))
+    if args == ['status']:
+        status()
+        return
+    with (ROOT / 'deployment.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('another deployment is in progress') from None
+        if len(args) == 3 and args[0] == 'image' and REVISION.fullmatch(args[1]) \
+                and re.fullmatch(r'[0-9a-f]{64}', args[2]):
+            receive(args[1], args[2])
+        elif len(args) == 2 and args[0] == 'activate' and REVISION.fullmatch(args[1]):
+            activate(args[1])
+        elif args == ['rollback']:
+            history = receipt().get('history', [])
+            if len(history) < 2:
+                raise RuntimeError('no previous revision to roll back to')
+            say(f'rolling back {history[0]} → {history[1]}')
+            activate(history[1])
+        else:
+            raise ValueError('unsupported command (status | image <rev> <sha256> | activate <rev> | rollback)')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        log(f'REJECTED/FAILED: {error}')
+        print(f'ocr-invoices deploy rejected or failed: {error}', file=sys.stderr)
+        sys.exit(1)

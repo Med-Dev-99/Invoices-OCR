@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Queue · Invoice OCR</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/queue.js"></script>
+</head>
+<body>
+  <header class="top"><nav>
+    <strong>Invoice OCR</strong>
+    <a href="/">Documents</a>
+    <a href="/queue" aria-current="page">Queue</a>
+    <a href="/monitor">Monitoring</a>
+    <span class="spacer"></span>
+    <span id="updated" class="muted"></span>
+    <a href="/docs">API</a>
+  </nav></header>
+  <main>
+    <section class="card">
+      <div class="spread">
+        <div id="state"></div>
+        <div class="row">
+          <button id="pause"></button>
+          <button id="retry-failed">Retry every failed task</button>
+          <button id="cancel-waiting" class="danger">Cancel every waiting task</button>
+        </div>
+      </div>
+      <div id="models" class="row"></div>
+      <p class="muted" id="explain"></p>
+    </section>
+
+    <section class="card">
+      <h2>Running now <span class="muted" id="running-count"></span></h2>
+      <div id="running"></div>
+    </section>
+
+    <div class="columns">
+      <section class="card">
+        <h2>Waiting to be read <span class="muted" id="ocr-count"></span></h2>
+        <div class="scroll-x" id="waiting-ocr"></div>
+      </section>
+      <section class="card">
+        <h2>Waiting for extraction <span class="muted" id="extract-count"></span></h2>
+        <div class="scroll-x" id="waiting-extract"></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>Recently failed</h2>
+      <div class="scroll-x" id="failed"></div>
+    </section>
+
+    <section class="card">
+      <h2>Default for new uploads</h2>
+      <p class="muted">Model setups ticked on the upload form when the Documents page opens, and used for uploads through the API that do not say.</p>
+      <div class="checks" id="defaults"></div>
+      <div class="row"><button id="save-defaults">Save</button></div>
+    </section>
+  </main>
+</body>
+</html>

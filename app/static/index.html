@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documents · Invoice OCR</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/documents.js"></script>
+</head>
+<body>
+  <header class="top"><nav>
+    <strong>Invoice OCR</strong>
+    <a href="/" aria-current="page">Documents</a>
+    <a href="/queue">Queue</a>
+    <a href="/monitor">Monitoring</a>
+    <span class="spacer"></span>
+    <span id="queue-state" class="muted"></span>
+    <a href="/docs">API</a>
+  </nav></header>
+  <main>
+    <div id="paused" class="notice warn" hidden>The queue is paused: uploads are kept but nothing new starts. <a href="/queue">Resume it on the Queue page</a>.</div>
+
+    <section class="card drop" id="drop">
+      <h2>Add documents</h2>
+      <p class="muted">Drop PDFs or images here (several at once is fine), or choose them. Everything runs on this server's CPU.</p>
+      <div class="row center">
+        <input type="file" id="file" multiple accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp">
+        <button id="sample">Try the sample invoice</button>
+      </div>
+      <h3>Then extract the invoice with</h3>
+      <div class="checks center" id="setups"><span class="muted">Loading…</span></div>
+      <p class="muted" id="setups-note"></p>
+      <div class="row center">
+        <label><input type="checkbox" id="urgent"> Urgent: put these first in the queue</label>
+        <button class="small" id="save-default">Save these models as the default</button>
+      </div>
+      <div id="upload-status" role="status" class="muted"></div>
+      <div id="upload-results"></div>
+    </section>
+
+    <section class="card">
+      <div class="spread">
+        <h2>Documents <span class="muted" id="count"></span></h2>
+        <div class="row">
+          <select id="status" aria-label="Show">
+            <option value="">All documents</option>
+            <option value="active">In progress</option>
+            <option value="review">Needs review</option>
+            <option value="done">Extracted</option>
+            <option value="read">Read only (no extraction)</option>
+            <option value="failed">Failed</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+          <input type="search" id="search" placeholder="File, supplier or invoice number" aria-label="Search">
+          <a class="button" id="export-lines">CSV (one row per charge)</a>
+          <a class="button" id="export-invoices">CSV (one row per invoice)</a>
+          <a class="button" id="export-json">JSON</a>
+        </div>
+      </div>
+      <div class="scroll-x" id="documents"></div>
+      <div class="row end">
+        <span class="muted" id="range"></span>
+        <button id="prev">‹ Newer</button><button id="next">Older ›</button>
+      </div>
+    </section>
+  </main>
+  <footer>
+    OCR by <a href="https://huggingface.co/llamaindex/OCRia-nano-1" rel="noreferrer">OCRia-nano-1</a> (LlamaIndex)
+    under the OCRia-nano-1 Model License, run with LiteParse. Extraction by local language models through Ollama.
+  </footer>
+</body>
+</html>

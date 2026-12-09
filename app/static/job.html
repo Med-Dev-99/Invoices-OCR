@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Document · Invoice OCR</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/job.js"></script>
+</head>
+<body>
+  <header class="top"><nav>
+    <strong>Invoice OCR</strong>
+    <a href="/" aria-current="page">Documents</a>
+    <a href="/queue">Queue</a>
+    <a href="/monitor">Monitoring</a>
+    <span class="spacer"></span>
+    <a href="/docs">API</a>
+  </nav></header>
+  <main>
+    <div id="paused" class="notice warn" hidden>The queue is paused: waiting tasks do not start. <a href="/queue">Resume it on the Queue page</a>.</div>
+    <div class="spread">
+      <div>
+        <h1 id="title">Loading…</h1>
+        <div class="muted" id="facts"></div>
+      </div>
+      <div class="row" id="actions"></div>
+    </div>
+    <div id="notices"></div>
+
+    <div class="two">
+      <section class="card">
+        <div class="row">
+          <button id="prev" aria-label="Previous page">‹</button><span id="page-label"></span>
+          <button id="next" aria-label="Next page">›</button>
+          <label><input type="checkbox" id="boxes" checked> text boxes</label>
+          <span class="muted">red: OCR confidence under 80%</span>
+        </div>
+        <div class="viewer" id="viewer"><p class="muted">Not read yet.</p></div>
+      </section>
+
+      <div>
+        <section class="card">
+          <h2>Processing</h2>
+          <div id="tasks"></div>
+          <h3>Run an extraction</h3>
+          <div class="row">
+            <select id="new-run" aria-label="Model setup"></select>
+            <label><input type="checkbox" id="new-urgent"> urgent</label>
+            <button id="run">Add to the queue</button>
+          </div>
+        </section>
+        <section class="card">
+          <div class="row" id="tabs" role="tablist"></div>
+          <div id="panel"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
