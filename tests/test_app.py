@@ -74,6 +74,7 @@ def test_full_flow(client, fake):
     assert ocr_task["status"] == extract_task["status"] == "done"
     assert extract_task["output"]["data"]["invoice_metadata"]["invoice_number"] == "FA-2026-0042"
     assert extract_task["prompt_tokens"] == 1500 and extract_task["output_tokens"] == 300
+    assert extract_task["output"]["fixes"] == []  # nothing in the sample for the strict formats to fix
     assert [m["role"] for m in fake.calls[-1]["messages"]] == ["template", "instructions", "user"]
     assert "FACTURE" in fake.calls[-1]["messages"][2]["content"]
     assert any("Read 1 page" in e["message"] for e in done["events"])
