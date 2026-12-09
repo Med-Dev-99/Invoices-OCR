@@ -45,6 +45,11 @@ number as another document). No warning does not prove the result is right.
 
 ## What the queue handles
 
+- Order: urgent tasks and those moved to the front first, then the oldest. Extractions with the
+  model setup already in memory go first, so the model is not reloaded and reuses the
+  instructions it has already read (about 20–30 s saved each time); a task is passed over for
+  that only during its first 15 minutes (`LLM_GROUP_WAIT_S`). The Queue page shows the real
+  order and marks the tasks moved up.
 - Restarts: tasks that were running go back to the queue, and fail after 3 interruptions.
 - The model server down or a model missing: extractions wait, the reason is shown, and the
   model is downloaded again with growing delays between attempts.
@@ -173,6 +178,7 @@ uv pip compile requirements.txt --python-version 3.12 --python-platform x86_64-u
 | `LLM_THREADS`, `LLM_CONTEXT`, `LLM_MAX_OUTPUT` | 4, 20480, 8000 | |
 | `LLM_READ_TIMEOUT_S` | 900 | |
 | `LLM_PULL_MISSING` | true | download missing models |
+| `LLM_GROUP_WAIT_S` | 900 | how long an extraction can be passed over for the model in memory; 0 turns grouping off |
 | `OCR_METRICS_PORT` | 9101 | Prometheus metrics, 0 to disable |
 | `APP_REVISION` | set by the image build | the commit shown in `/api/health` and on the Monitoring page |
 
