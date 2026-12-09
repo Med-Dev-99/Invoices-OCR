@@ -1,0 +1,27 @@
+# Settings for the development tools. The app itself is installed from requirements.txt.
+[project]
+name = "invoices-ocr"
+version = "1.0.0"
+description = "Reads logistics invoices on CPU with OCRia-nano-1 and fills a unified invoice JSON with a local language model."
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["data"]
+# The server gateway is Python without a .py extension.
+extend-include = ["deploy/server/ocr-invoices-gateway"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+# B008: FastAPI declares form fields and files as function defaults on purpose.
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+# Long PromQL queries read better on one line.
+"scripts/make_dashboard.py" = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning:starlette.*", "ignore:Using `httpx`:DeprecationWarning"]
