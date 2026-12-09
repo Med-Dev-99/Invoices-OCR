@@ -39,9 +39,20 @@ the document page:
 On the 7 test invoices both models found 49 to 51 of 55 key fields. Missing models are
 downloaded by the app on first start.
 
+**Corrected from the text.** Some values have a strict format the OCR text settles on its own,
+so the answer is fixed where the text leaves no doubt, and each fix is listed on the Document
+page: container numbers printed but missing are added, and one misread character is corrected
+when the printed number passes its ISO 6346 check digit; exchange rates printed as
+`1 EUR = 10.72 MAD` are added or corrected; a customer ICE that is the supplier's own (printed
+with its capital, RC, IF, CNSS) is replaced by the only other ICE printed; a missing TTC total
+is filled when HT + TVA is printed. Fields without a strict format (invoice number, vessel,
+ports) are left to the model: in tests, rules for them picked wrong text on new layouts.
+
 **Verify the values before using them.** The warnings catch some mistakes (values not printed
-in the document, container check digits, totals that do not add up, same supplier and invoice
-number as another document). No warning does not prove the result is right.
+in the document, container check digits, containers or exchange rates printed but not in the
+answer, a customer ICE that is the supplier's, an invoice date not printed, HT + TVA not equal
+to TTC, line totals that do not add up, same supplier and invoice number as another document).
+No warning does not prove the result is right.
 
 ## What the queue handles
 
